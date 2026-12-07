@@ -1,0 +1,67 @@
+{
+  "policy_version": "2026.12.06-r1",
+  "strict_tier_default": false,
+  "rrf_k": 60,
+  "channel_weights": {
+    "inverted_purity": 1.15,
+    "telemetry_sparse": 0.85
+  },
+  "welford_eps": 1e-8,
+  "purity_tier_limits_ppt": {
+    "SEMI_G5_10PPT": {
+      "max_single_ion_ppt": 10.0,
+      "max_total_ions_ppt": 35.0,
+      "max_particle_005um": 15
+    },
+    "SEMI_G4_100PPT": {
+      "max_single_ion_ppt": 100.0,
+      "max_total_ions_ppt": 300.0,
+      "max_particle_005um": 50
+    },
+    "SEMI_G3_1PPB": {
+      "max_single_ion_ppt": 1000.0,
+      "max_total_ions_ppt": 2500.0,
+      "max_particle_005um": 200
+    },
+    "SEMI_G2_10PPB": {
+      "max_single_ion_ppt": 10000.0,
+      "max_total_ions_ppt": 25000.0,
+      "max_particle_005um": 1000
+    }
+  },
+  "grade_alias_pairs": [
+    ["SEMI_G5_10PPT", "G5"],
+    ["G5", "SEMI-G5"],
+    ["SEMI-G5", "10PPT-GRADE5"],
+    ["10PPT-GRADE5", "5N_ULTRAPURE"],
+    ["SEMI_G4_100PPT", "G4"],
+    ["G4", "SEMI-G4"],
+    ["SEMI-G4", "100PPT-GRADE4"],
+    ["SEMI_G3_1PPB", "G3"],
+    ["G3", "1PPB-GRADE3"],
+    ["SEMI_G2_10PPB", "G2"],
+    ["G2", "10PPB-GRADE2"]
+  ],
+  "chemical_alias_pairs": [
+    ["EL_HF", "HF-49-EL"],
+    ["HF-49-EL", "UP_HF49"],
+    ["EL_NH4OH", "NH4OH-29-EL"],
+    ["NH4OH-29-EL", "SC1_AMMONIA"],
+    ["EL_H2O2", "H2O2-31-EL"],
+    ["H2O2-31-EL", "UP_PEROXIDE"],
+    ["EL_H2SO4", "H2SO4-96-EL"],
+    ["EL_HCL", "HCL-37-EL"],
+    ["PGMEA", "EL_PGMEA"],
+    ["UPW", "DIW_18MOHM"]
+  ],
+  "stage_dag": {
+    "tanker_delta_intake": [],
+    "ppt_grade_slot_idx": ["tanker_delta_intake"],
+    "leach_abort_revoker": ["tanker_delta_intake"],
+    "fill_berth_search": ["ppt_grade_slot_idx", "leach_abort_revoker"],
+    "drum_purity_scorer": ["fill_berth_search"],
+    "tanker_epoch_vault": ["ppt_grade_slot_idx", "fill_berth_search", "ultrapure_index_ledger"],
+    "ultrapure_index_ledger": ["tanker_delta_intake", "leach_abort_revoker"],
+    "tanker_quality_eval": ["fill_berth_search", "drum_purity_scorer"]
+  }
+}

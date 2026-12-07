@@ -1,0 +1,35 @@
+{
+  "eval_suite_id": "clean-barrel-eval-202612",
+  "k": 5,
+  "queries": [
+    {
+      "query_id": "Q-HF-G5-01",
+      "predicted_slot_ids": ["SLT-HF-001", "SLT-HF-005", "SLT-HF-002", "SLT-HF-006"],
+      "relevant_slot_ids": ["SLT-HF-001", "SLT-HF-005"],
+      "revoked_slot_ids": ["SLT-HF-006"],
+      "bucket_hint": "STANDARD"
+    },
+    {
+      "query_id": "Q-EMPTY-REL-02",
+      "predicted_slot_ids": ["SLT-NH-003", "SLT-PGMEA-007"],
+      "relevant_slot_ids": [],
+      "revoked_slot_ids": [],
+      "bucket_hint": "EMPTY_RELEVANT_SET"
+    },
+    {
+      "query_id": "Q-EMPTY-PRED-03",
+      "predicted_slot_ids": [],
+      "relevant_slot_ids": ["SLT-H2O2-004"],
+      "revoked_slot_ids": [],
+      "bucket_hint": "EMPTY_PREDICTIONS"
+    },
+    {
+      "query_id": "Q-ALL-NEG-04",
+      "predicted_slot_ids": ["SLT-HF-006"],
+      "relevant_slot_ids": [],
+      "revoked_slot_ids": ["SLT-HF-006"],
+      "candidate_pool_ids": ["SLT-HF-006", "SLT-BAD-PPT-01"],
+      "bucket_hint": "ALL_NEGATIVE_BUCKET"
+    }
+  ]
+}

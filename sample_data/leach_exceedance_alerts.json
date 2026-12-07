@@ -1,0 +1,35 @@
+{
+  "lab_batch_id": "icpms-leach-20261206-01",
+  "alerts": [
+    {
+      "alert_id": "LCH-ALR-001",
+      "tanker_id": "PFA-DRM-220",
+      "purity_grade": "G5",
+      "window_start": "2026-12-06T10:00:00Z",
+      "window_end": "2026-12-06T12:00:00Z",
+      "ion_readings_ppt": {
+        "Na": 14.8,
+        "Fe": 9.4,
+        "Cu": 5.2,
+        "Ni": 2.1
+      },
+      "particle_005um": 9,
+      "reason_code": "TRACE_METAL_LEACH_EXCEEDED"
+    },
+    {
+      "alert_id": "LCH-ALR-002",
+      "tanker_id": "PFA-ISO-901",
+      "purity_grade": "SEMI_G5_10PPT",
+      "window_start": "2026-12-06T08:00:00Z",
+      "window_end": "2026-12-06T10:00:00Z",
+      "ion_readings_ppt": {
+        "Na": 3.9,
+        "Fe": 2.8,
+        "Cu": 1.6,
+        "K": 1.2
+      },
+      "particle_005um": 5,
+      "reason_code": "ROUTINE_PASS"
+    }
+  ]
+}

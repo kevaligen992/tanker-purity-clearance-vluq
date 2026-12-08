@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("eval", help="Run offline retrieval evaluation on mixed/empty/all-negative queries")
     ev.add_argument("--eval-file", default=None, help="Path to evaluation query JSON")
     ev.add_argument("--k", type=int, default=5, help="Cutoff k for NDCG@k and Recall@k")
+
+    rcpt = sub.add_parser("receipt", help="Query tanker inbound cleanliness grading receipts")
+    rcpt.add_argument("--slot-id", default=None, help="Slot id to fetch (original + partial recheck receipts)")
+    rcpt.add_argument("--tanker-id", default=None, help="Filter latest receipts by tanker id")
     return parser
 
 
@@ -102,6 +106,12 @@ def dispatch_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, obje
                 )
             )
             return (0 if out.accepted else 2), out.to_dict()
+
+        if args.command == "receipt":
+            return 0, pipe.list_slot_receipts(
+                slot_id=args.slot_id,
+                tanker_id=args.tanker_id,
+            )
 
         if args.command == "eval":
             eval_path = Path(args.eval_file) if args.eval_file else (

@@ -60,12 +60,17 @@ class FusedBerthCandidate:
     particle_005um: int
     capacity_liters: int
     cycle_count: int
+    declared_tier: str = ""
+    grade_decision: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "slot_id": self.slot_id,
             "tanker_id": self.tanker_id,
             "purity_tier": self.purity_tier,
+            "assessed_tier": self.purity_tier,
+            "declared_tier": self.declared_tier or self.purity_tier,
+            "grade_decision": self.grade_decision,
             "chemical_service": self.chemical_service,
             "diss_valve": self.diss_valve,
             "berth_hub": self.berth_hub,

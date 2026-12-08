@@ -191,6 +191,8 @@ class FillBerthSearchService:
                         particle_005um=entry.particle_005um,
                         capacity_liters=entry.capacity_liters,
                         cycle_count=entry.cycle_count,
+                        declared_tier=entry.declared_tier or entry.purity_tier,
+                        grade_decision=entry.grade_decision,
                     )
                 )
 

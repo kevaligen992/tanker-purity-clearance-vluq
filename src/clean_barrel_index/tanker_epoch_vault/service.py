@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import threading
@@ -38,6 +39,21 @@ def compute_config_hash(
         ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
+
+
+def deep_merge_policy(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge policy overrides.
+
+    Nested mappings (e.g. per-tier limit tables) are merged key by key so a
+    switch can tighten a single limit; lists and scalars replace the base.
+    """
+    merged = copy.deepcopy(base)
+    for key, value in (overrides or {}).items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = deep_merge_policy(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
 
 
 def validate_stage_dag(stage_dag: dict[str, list[str]]) -> tuple[bool, list[str]]:
@@ -88,6 +104,16 @@ class TankerEpochVaultService:
         self._search = search_service
         self._ledger = ledger_service
         self._policy: dict[str, Any] = dict(policy or {})
+        self._slot_registry: Any | None = None
+
+    def attach_slot_registry(self, registry: Any) -> None:
+        """Attach the slot receipt/grading registry used to re-grade on policy changes."""
+        with self._lock:
+            self._slot_registry = registry
+
+    def current_policy(self) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._policy)
 
     def current_epoch(self) -> EpochRecord:
         head = self._wal.read_head()
@@ -112,8 +138,7 @@ class TankerEpochVaultService:
 
     def advance_epoch(self, request: EpochSwitchRequest) -> EpochTransitionResult:
         with self._lock:
-            merged_policy = dict(self._policy)
-            merged_policy.update(request.policy_overrides)
+            merged_policy = deep_merge_policy(self._policy, request.policy_overrides)
             stage_dag = merged_policy.get("stage_dag")
             if isinstance(stage_dag, dict):
                 ok_dag, cycle = validate_stage_dag(stage_dag)
@@ -144,6 +169,16 @@ class TankerEpochVaultService:
                     epoch=self.current_epoch(),
                     invalidations=(),
                     detail=f"expected_version={request.expected_version} != current_version={head.epoch_version}",
+                )
+
+            # Re-grade every persisted slot under the newly effective limits
+            # and re-stage the assessed tiers so the single atomic merge below
+            # publishes receipts-derived grades into the inverted index.
+            if self._slot_registry is not None:
+                self._slot_registry.apply_policy(
+                    merged_policy,
+                    stage_index=self._index,
+                    epoch_id=request.target_epoch_id,
                 )
 
             merge_rep = self._index.merge_segments_atomic(
@@ -180,6 +215,7 @@ class TankerEpochVaultService:
                 )
 
             self._policy = merged_policy
+            self._revoker.update_tier_thresholds(merged_policy.get("purity_tier_limits_ppt"))
             acks = self._broadcast_invalidation(commit.state.epoch_id, commit.state.config_hash)
             entry = self._ledger.append_event(
                 event_kind="EPOCH_ADVANCE",
@@ -250,9 +286,31 @@ class TankerEpochVaultService:
                 )
 
             self._revoker.restore_from_serialized(request.target_epoch_id, target_tomb_json)
-            self._index.restore_epoch_snapshot(request.target_epoch_id, target_cfg_hash)
+            index_snapshot_restored = self._index.restore_epoch_snapshot(
+                request.target_epoch_id, target_cfg_hash
+            )
             if target_policy_json and target_policy_json != "{}":
                 self._policy = json.loads(target_policy_json)
+
+            # Existing slots' receipts and search must reflect the rolled-back
+            # limits. When the target index snapshot is still in memory (same
+            # process) restoring it is enough; after a restart the in-memory
+            # history is empty, so rebuild the tier postings from the
+            # persisted receipt aggregates under the restored policy.
+            self._revoker.update_tier_thresholds(self._policy.get("purity_tier_limits_ppt"))
+            if self._slot_registry is not None:
+                if index_snapshot_restored:
+                    self._slot_registry.apply_policy(self._policy)
+                else:
+                    self._slot_registry.apply_policy(
+                        self._policy,
+                        stage_index=self._index,
+                        epoch_id=request.target_epoch_id,
+                    )
+                    self._index.merge_segments_atomic(
+                        epoch_id=request.target_epoch_id,
+                        config_hash=target_cfg_hash,
+                    )
 
             acks = self._broadcast_invalidation(commit.state.epoch_id, commit.state.config_hash)
             entry = self._ledger.append_event(

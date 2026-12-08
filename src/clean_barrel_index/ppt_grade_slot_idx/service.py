@@ -117,6 +117,8 @@ class PptGradeSlotIndexService:
                     telemetry_tags=slot.telemetry_tags,
                     delta_seq=slot.delta_seq,
                     segment_id=segment_id,
+                    declared_tier=getattr(slot, "declared_tier", "") or slot.purity_tier,
+                    grade_decision=getattr(slot, "grade_decision", ""),
                 )
                 count += 1
             if staged:
@@ -165,6 +167,8 @@ class PptGradeSlotIndexService:
                             telemetry_tags=entry.telemetry_tags,
                             delta_seq=entry.delta_seq,
                             segment_id=f"merged-{target_epoch}",
+                            declared_tier=entry.declared_tier or entry.purity_tier,
+                            grade_decision=entry.grade_decision,
                         )
 
             tier_idx, diss_idx, chem_idx, hub_idx = _build_inverted_maps(merged)

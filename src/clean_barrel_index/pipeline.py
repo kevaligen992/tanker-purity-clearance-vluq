@@ -21,6 +21,10 @@ from clean_barrel_index.tanker_epoch_vault.contracts import (
 )
 from clean_barrel_index.tanker_epoch_vault.service import TankerEpochVaultService
 from clean_barrel_index.tanker_quality_eval.service import TankerQualityEvalService
+from clean_barrel_index.tanker_slot_receipt import (
+    CleanlinessGradingEngine,
+    SlotReceiptService,
+)
 from clean_barrel_index.tanker_wal_store import TankerWalStore
 from clean_barrel_index.ultrapure_index_ledger.service import UltrapureIndexLedgerService
 
@@ -62,6 +66,7 @@ class CleanBarrelPipeline:
             "CLEAN_BARREL_DB_PATH", "/tmp/clean_barrel_index.sqlite"
         )
         self.wal = TankerWalStore(wal_target, initial_epoch="epoch-init-000", initial_config_hash="init")
+        self._restore_effective_policy_from_wal()
 
         self.intake = TankerDeltaIntakeService(
             grade_alias_pairs=self.policy.get("grade_alias_pairs", ()),
@@ -97,12 +102,64 @@ class CleanBarrelPipeline:
         self.evaluator = TankerQualityEvalService()
         self.sample_dir = root / "sample_data"
 
+        self.grading_engine = CleanlinessGradingEngine()
+        self.receipts = SlotReceiptService(
+            self.wal,
+            policy_provider=self.vault.current_policy,
+            grading_engine=self.grading_engine,
+        )
+        self.vault.attach_slot_registry(self.receipts)
+        # Rebuild the inverted tier postings from persisted receipts so a
+        # restarted service serves the recheck-corrected assessed grades.
+        head_state = self.vault.current_epoch()
+        self._restored_slot_count = self.receipts.restore_into_index(
+            self.index,
+            epoch_id=head_state.epoch_id,
+            config_hash=head_state.config_hash,
+        )
+        # Align the downstream query services' generation labels/caches with
+        # the persisted head (the epoch broadcast never ran in this process).
+        self.search_svc.invalidate_for_config(head_state.epoch_id, head_state.config_hash)
+        self.ledger.invalidate_for_config(head_state.epoch_id, head_state.config_hash)
+
         if bootstrap_seed and self.seed_doc.get("seed_slots"):
             self._bootstrap_seed_fleet()
 
+    def _restore_effective_policy_from_wal(self) -> None:
+        """Adopt the policy JSON frozen in the current epoch snapshot.
+
+        A limit switch/rollback is persisted in ``epoch_snapshots``; after a
+        process restart the file policy alone would be stale, so the grading
+        engine and epoch vault must start from the last committed policy.
+        """
+        try:
+            head = self.wal.read_head()
+            snapshot = self.wal.read_snapshot(head.epoch_id)
+        except Exception:
+            return
+        if not snapshot:
+            return
+        policy_raw = str(snapshot.get("policy_json") or "")
+        if not policy_raw or policy_raw == "{}":
+            return
+        try:
+            restored = json.loads(policy_raw)
+        except json.JSONDecodeError:
+            return
+        if isinstance(restored, dict) and restored.get("purity_tier_limits_ppt"):
+            self.policy = restored
+
+    def effective_policy(self) -> dict[str, Any]:
+        return self.vault.current_policy()
+
     def _bootstrap_seed_fleet(self) -> None:
-        outcome = self.intake.ingest_batch(self.seed_doc["seed_slots"])
-        self.index.stage_delta_slots(outcome.accepted, segment_id="seed-base")
+        prepared = self.receipts.prepare_records(self.seed_doc["seed_slots"])
+        outcome = self.intake.ingest_batch(prepared.records)
+        outcome.rejected.extend(prepared.pre_rejections)
+        applied = self.receipts.apply_accepted(
+            outcome.accepted, prepared.origins, policy=self.policy
+        )
+        self.index.stage_delta_slots(applied.stage_slots, segment_id="seed-base")
         head = self.vault.current_epoch()
         seed_epoch = str(self.seed_doc.get("default_epoch_id", "epoch-seed-001"))
         self.vault.advance_epoch(
@@ -115,11 +172,29 @@ class CleanBarrelPipeline:
         )
 
     def ingest_deltas(self, records: list[dict[str, Any]], *, publish_epoch_id: str | None = None) -> dict[str, Any]:
-        outcome = self.intake.ingest_batch(records)
-        staged = self.index.stage_delta_slots(outcome.accepted, segment_id="delta-stream")
+        prepared = self.receipts.prepare_records(records)
+        outcome = self.intake.ingest_batch(prepared.records)
+        outcome.rejected.extend(prepared.pre_rejections)
+
+        policy = self.vault.current_policy()
+        apply_result = self.receipts.apply_accepted(
+            outcome.accepted,
+            prepared.origins,
+            policy=policy,
+            config_hash=self.vault.current_epoch().config_hash,
+        )
+        staged = self.index.stage_delta_slots(apply_result.stage_slots, segment_id="delta-stream")
         result: dict[str, Any] = {
             "intake": outcome.summary(),
             "staged_count": staged,
+            "receipts": [receipt.to_dict() for receipt in apply_result.receipts],
+            "receipt_count": len(apply_result.receipts),
+            "receipt_gate": apply_result.status_counts(),
+            "applied_slot_ids": [
+                outcome_item.receipt.slot_id
+                for outcome_item in apply_result.outcomes
+                if outcome_item.status_code == "APPLIED" and outcome_item.receipt is not None
+            ],
         }
         if publish_epoch_id:
             head = self.vault.current_epoch()
@@ -140,6 +215,35 @@ class CleanBarrelPipeline:
                 "segment_digest": merge_rep.segment_digest,
             }
         return result
+
+    def query_slot_receipt(self, slot_id: str) -> dict[str, Any] | None:
+        return self.receipts.get_slot_view(slot_id, epoch_record=self.vault.current_epoch())
+
+    def list_slot_receipts(
+        self,
+        *,
+        slot_id: str | None = None,
+        tanker_id: str | None = None,
+    ) -> dict[str, Any]:
+        epoch = self.vault.current_epoch()
+        if slot_id:
+            view = self.receipts.get_slot_view(slot_id, epoch_record=epoch)
+            return {"count": 1 if view is not None else 0, "slot": view}
+        views = self.receipts.list_slot_views(tanker_id=tanker_id, epoch_record=epoch)
+        return {
+            "count": len(views),
+            "epoch_id": epoch.epoch_id,
+            "config_hash": epoch.config_hash,
+            "receipts": views,
+        }
+
+    def query_slot_receipts_batch(self, slot_ids: list[str]) -> dict[str, Any]:
+        epoch = self.vault.current_epoch()
+        views = self.receipts.query_slots_batch(slot_ids)
+        for view in views:
+            view["epoch_id"] = epoch.epoch_id
+            view["config_hash"] = epoch.config_hash
+        return {"count": len(views), "receipts": views}
 
     def revoke_leach_alerts(
         self,

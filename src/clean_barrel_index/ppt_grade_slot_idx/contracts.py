@@ -26,6 +26,10 @@ class SlotPostingEntry:
     telemetry_tags: tuple[str, ...]
     delta_seq: int
     segment_id: str
+    #: Grade declared on the inbound report (may differ from the assessed
+    #: ``purity_tier`` after exact limit grading / policy re-grading).
+    declared_tier: str = ""
+    grade_decision: str = ""
 
 
 @dataclass(frozen=True, slots=True)

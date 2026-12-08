@@ -9,6 +9,7 @@
 | 子系统模块 | 核心职责 | 对外入口 | 核心实现 | 测试套件 |
 |---|---|---|---|---|
 | `tanker_delta_intake` | 增量槽车档期摄取、等价类别名折叠、ppt/ppb 换算与畸形拒收 | `POST /api/tankers/deltas` / `cli demo` | `src/clean_barrel_index/tanker_delta_intake/service.py` | `tests/test_tanker_delta_intake.py` |
+| `tanker_slot_receipt` | 入库回执与 Decimal 精确洁净分级、部分复检单项合并与证据溯源、SQLite 修订栅栏（重启防回退）、限值切换/回滚全量重定级 | `GET /api/tankers/receipts` / `POST /api/tankers/rechecks` / `cli receipt` / `scripts/receipt_recheck_scenario.py` | `src/clean_barrel_index/tanker_slot_receipt/service.py` | `tests/test_tanker_slot_receipt.py` |
 | `ppt_grade_slot_idx` | 洁净等级/DISS接头/专车化学品倒排段构建、原子合并与配置哈希缓存 | `GET /api/segments/status` | `src/clean_barrel_index/ppt_grade_slot_idx/service.py` | `tests/test_ppt_grade_slot_idx.py` |
 | `leach_abort_revoker` | ICP-MS 金属离子析出超标撤单墓碑、半开时间窗校验与快照还原 | `POST /api/leach/revoke` / `POST /api/leach/restore` | `src/clean_barrel_index/leach_abort_revoker/service.py` | `tests/test_leach_abort_revoker.py` |
 | `fill_berth_search` | 倒排等级匹配与稀疏氮封遥测匹配 RRF 多路召回及配置哈希缓存 | `POST /api/berths/search` / `cli search` | `src/clean_barrel_index/fill_berth_search/service.py` | `tests/test_fill_berth_search.py` |
@@ -27,6 +28,10 @@
 | 异构多路召回量纲悬殊 | 倒排原始分放大千倍后垄断排序结果 | 采用纯秩倒数融合 RRF 与确定性 `slot_id` 决胜 | `src/clean_barrel_index/fill_berth_search/service.py` | `tests/test_fill_berth_search.py` |
 | 混合长度动态补齐批推理 | `batch=8` 补齐占位行污染单条样本归一化统计量与排序 | 逐请求剥离 `is_pad` 占位后独立归约与评分 | `src/clean_barrel_index/drum_purity_scorer/service.py` | `tests/test_drum_purity_scorer.py` |
 | 世代切换后下游陈旧缓存 | 槽车已撤排但查询与台账仍返回旧世代缓存结果 | 世代提交更新 `config_hash` 并同步广播失效三路下游缓存 | `src/clean_barrel_index/tanker_epoch_vault/service.py` | `tests/test_tanker_epoch_vault.py` |
+| 边界检测值换算舍入翻转 | 刚超限的 ppt/ppb 值经 float 换算/比较后塌回限值，误判达标放行 | 浓度以 60 位精度 `Decimal` 换算并保留精确字符串，分级与限值全部 `Decimal` 严格比较（`actual <= limit` 达标，严格大于即超限） | `tanker_slot_receipt/grading.py`、`tanker_delta_intake/service.py` | `tests/test_tanker_slot_receipt.py` |
+| 重启后晚到原记录/重试回退复检档位 | 内存序号水位丢失后旧 revision 原记录或同 revision 重试覆盖复检结论 | SQLite `slot_receipts`/`slot_aggregates` 持久化每档期权威修订；严格更大 revision 才应用，旧修订记 `STALE_LATE_RECORD`，同修订同载荷幂等重放，启动时重建倒排段 | `tanker_slot_receipt/service.py`、`tanker_wal_store.py` | `tests/test_tanker_slot_receipt.py` |
+| 限值切换/回滚后存量回执与检索不一致 | 分级在摄取时冻结为申报档，限值变更后存量档期仍按旧档检索 | 分级引擎以当前世代策略为输入；世代推进提交前对全部聚合按新限值重定级并随原子合并发布，回滚恢复策略/快照（重启缺失时由聚合重建），回执查询始终按当前策略重算 | `tanker_epoch_vault/service.py`、`tanker_slot_receipt/service.py`、`pipeline.py` | `tests/test_tanker_slot_receipt.py` |
+| 部分复检只更正一项 | 等整份报告延误档期；把缺失项默认 0 或盲目沿用旧值会误放行 | 稀疏部分复检按判据合并到最近基线并记录每项证据来源；无基线拒收；合并后仍走全判据精确分级，只按实测档位放行 | `tanker_slot_receipt/service.py` | `tests/test_tanker_slot_receipt.py` |
 | 离线评测空正样本与全负桶 | 空相关集或无预测结果触发 `ZeroDivisionError` 或虚高分 | 显式区分 `EMPTY_RELEVANT_SET`、`EMPTY_PREDICTIONS`、`ALL_NEGATIVE_BUCKET` | `src/clean_barrel_index/tanker_quality_eval/service.py` | `tests/test_tanker_quality_eval.py` |
 
 ## 4. 核心一致性与工程不变式

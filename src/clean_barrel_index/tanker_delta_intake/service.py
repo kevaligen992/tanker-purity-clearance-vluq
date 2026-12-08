@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 import math
 import re
 from typing import Iterable
@@ -133,7 +133,16 @@ class TankerDeltaIntakeService:
         return self._chem_folder.resolve(raw_chemical)
 
     @staticmethod
-    def convert_to_ppt(raw_value: str | int | float, raw_unit: str) -> tuple[float | None, str | None, str]:
+    def parse_concentration_decimal(
+        raw_value: str | int | float, raw_unit: str
+    ) -> tuple[Decimal | None, str | None, str]:
+        """Parse and unit-convert a concentration to exact Decimal ppt.
+
+        The scaling is performed at 60-digit precision so that values lying
+        within a few ULPs of a tier limit keep their exact ordering; callers
+        that grade against limits must compare this Decimal rather than the
+        float wrapper returned by :meth:`convert_to_ppt`.
+        """
         unit = raw_unit.strip().lower()
         if unit not in UNIT_TO_PPT_SCALE:
             return None, "UNKNOWN_PURITY_UNIT", f"unsupported purity unit '{raw_unit}'"
@@ -152,7 +161,18 @@ class TankerDeltaIntakeService:
             return None, "MALFORMED_PPT_VALUE", f"non-finite decimal '{raw_value}'"
         if dec_val < Decimal("0"):
             return None, "NEGATIVE_ION_CONCENTRATION", f"negative concentration {text}"
-        scaled = dec_val * UNIT_TO_PPT_SCALE[unit]
+        with localcontext() as ctx:
+            ctx.prec = 60
+            scaled = dec_val * UNIT_TO_PPT_SCALE[unit]
+        return scaled, None, ""
+
+    @classmethod
+    def convert_to_ppt(
+        cls, raw_value: str | int | float, raw_unit: str
+    ) -> tuple[float | None, str | None, str]:
+        scaled, err_code, err_detail = cls.parse_concentration_decimal(raw_value, raw_unit)
+        if err_code is not None or scaled is None:
+            return None, err_code, err_detail
         return float(scaled), None, ""
 
     def validate_and_normalize(self, record: SlotDeltaRecord) -> tuple[NormalizedTankerSlot | None, IntakeRejectedItem | None]:
@@ -221,8 +241,10 @@ class TankerDeltaIntakeService:
                 detail=f"window_start ({start_ts}) must be strictly before window_end ({end_ts})",
             )
 
-        single_ppt, err_code, err_detail = self.convert_to_ppt(record.ion_value, record.ion_unit)
-        if err_code is not None or single_ppt is None:
+        single_dec, err_code, err_detail = self.parse_concentration_decimal(
+            record.ion_value, record.ion_unit
+        )
+        if err_code is not None or single_dec is None:
             return None, IntakeRejectedItem(
                 slot_id=record.slot_id,
                 tanker_id=record.tanker_id,
@@ -230,11 +252,12 @@ class TankerDeltaIntakeService:
                 reason_code=err_code or "MALFORMED_PPT_VALUE",
                 detail=err_detail,
             )
+        single_ppt = float(single_dec)
 
-        total_ppt, err_total_code, err_total_detail = self.convert_to_ppt(
+        total_dec, err_total_code, err_total_detail = self.parse_concentration_decimal(
             record.total_ions_value, record.total_ions_unit
         )
-        if err_total_code is not None or total_ppt is None:
+        if err_total_code is not None or total_dec is None:
             return None, IntakeRejectedItem(
                 slot_id=record.slot_id,
                 tanker_id=record.tanker_id,
@@ -242,6 +265,7 @@ class TankerDeltaIntakeService:
                 reason_code=err_total_code or "MALFORMED_PPT_VALUE",
                 detail=err_total_detail,
             )
+        total_ppt = float(total_dec)
 
         if math.isnan(record.n2_blanket_kpa) or math.isinf(record.n2_blanket_kpa) or record.n2_blanket_kpa < 0.0:
             return None, IntakeRejectedItem(
@@ -273,6 +297,10 @@ class TankerDeltaIntakeService:
             telemetry_tags=tuple(sorted(set(record.telemetry_tags))),
             delta_seq=record.delta_seq,
             op_kind=record.op_kind,
+            single_ion_ppt_exact=str(single_dec),
+            total_ions_ppt_exact=str(total_dec),
+            report_kind=record.report_kind,
+            declared_tier=tier,
         )
         return normalized, None
 

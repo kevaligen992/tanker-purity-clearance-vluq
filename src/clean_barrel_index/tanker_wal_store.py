@@ -116,6 +116,36 @@ class TankerWalStore:
                 );
                 """
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS slot_receipts (
+                    receipt_id TEXT PRIMARY KEY,
+                    slot_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    report_kind TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    status_code TEXT NOT NULL,
+                    content_hash TEXT NOT NULL DEFAULT '',
+                    receipt_json TEXT NOT NULL,
+                    recorded_ts INTEGER NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_slot_receipts_slot ON slot_receipts(slot_id);"
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS slot_aggregates (
+                    slot_id TEXT PRIMARY KEY,
+                    latest_revision INTEGER NOT NULL,
+                    latest_receipt_id TEXT NOT NULL,
+                    applied_content_hash TEXT NOT NULL DEFAULT '',
+                    aggregate_json TEXT NOT NULL,
+                    updated_ts INTEGER NOT NULL
+                );
+                """
+            )
             row = self._conn.execute("SELECT epoch_id FROM epoch_head WHERE lock_id = 1;").fetchone()
             if row is None:
                 now_ts = int(time.time())
@@ -369,6 +399,183 @@ class TankerWalStore:
                     "prev_hash": str(r["prev_hash"]),
                     "entry_hash": str(r["entry_hash"]),
                     "recorded_ts": int(r["recorded_ts"]),
+                }
+                for r in rows
+            ]
+
+    def insert_slot_receipt(
+        self,
+        *,
+        receipt_id: str,
+        slot_id: str,
+        revision: int,
+        report_kind: str,
+        idempotency_key: str,
+        status_code: str,
+        content_hash: str,
+        receipt_json: str,
+        recorded_ts: int,
+    ) -> bool:
+        """Insert a receipt event. Returns False when the idempotency key exists."""
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE;")
+                cur = self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO slot_receipts (
+                        receipt_id, slot_id, revision, report_kind, idempotency_key,
+                        status_code, content_hash, receipt_json, recorded_ts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        receipt_id,
+                        slot_id,
+                        int(revision),
+                        report_kind,
+                        idempotency_key,
+                        status_code,
+                        content_hash,
+                        receipt_json,
+                        int(recorded_ts),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+                return cur.rowcount == 1
+            except sqlite3.Error:
+                try:
+                    self._conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def get_slot_receipt_by_key(self, slot_id: str, idempotency_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT receipt_id, slot_id, revision, report_kind, idempotency_key,
+                       status_code, content_hash, receipt_json, recorded_ts
+                FROM slot_receipts WHERE slot_id = ? AND idempotency_key = ?;
+                """,
+                (slot_id, idempotency_key),
+            ).fetchone()
+            return self._receipt_row_to_dict(row) if row is not None else None
+
+    def list_slot_receipts(self, slot_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if slot_id is None:
+                rows = self._conn.execute(
+                    """
+                    SELECT receipt_id, slot_id, revision, report_kind, idempotency_key,
+                           status_code, content_hash, receipt_json, recorded_ts
+                    FROM slot_receipts ORDER BY rowid ASC;
+                    """
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT receipt_id, slot_id, revision, report_kind, idempotency_key,
+                           status_code, content_hash, receipt_json, recorded_ts
+                    FROM slot_receipts WHERE slot_id = ? ORDER BY rowid ASC;
+                    """,
+                    (slot_id,),
+                ).fetchall()
+            return [self._receipt_row_to_dict(r) for r in rows]
+
+    @staticmethod
+    def _receipt_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "receipt_id": str(row["receipt_id"]),
+            "slot_id": str(row["slot_id"]),
+            "revision": int(row["revision"]),
+            "report_kind": str(row["report_kind"]),
+            "idempotency_key": str(row["idempotency_key"]),
+            "status_code": str(row["status_code"]),
+            "content_hash": str(row["content_hash"]),
+            "recorded_ts": int(row["recorded_ts"]),
+            "receipt": json.loads(str(row["receipt_json"])),
+        }
+
+    def upsert_slot_aggregate(
+        self,
+        *,
+        slot_id: str,
+        latest_revision: int,
+        latest_receipt_id: str,
+        applied_content_hash: str,
+        aggregate_json: str,
+        updated_ts: int,
+    ) -> None:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO slot_aggregates (
+                        slot_id, latest_revision, latest_receipt_id,
+                        applied_content_hash, aggregate_json, updated_ts
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(slot_id) DO UPDATE SET
+                        latest_revision = excluded.latest_revision,
+                        latest_receipt_id = excluded.latest_receipt_id,
+                        applied_content_hash = excluded.applied_content_hash,
+                        aggregate_json = excluded.aggregate_json,
+                        updated_ts = excluded.updated_ts;
+                    """,
+                    (
+                        slot_id,
+                        int(latest_revision),
+                        latest_receipt_id,
+                        applied_content_hash,
+                        aggregate_json,
+                        int(updated_ts),
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except sqlite3.Error:
+                try:
+                    self._conn.execute("ROLLBACK;")
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def get_slot_aggregate(self, slot_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT slot_id, latest_revision, latest_receipt_id,
+                       applied_content_hash, aggregate_json, updated_ts
+                FROM slot_aggregates WHERE slot_id = ?;
+                """,
+                (slot_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "slot_id": str(row["slot_id"]),
+                "latest_revision": int(row["latest_revision"]),
+                "latest_receipt_id": str(row["latest_receipt_id"]),
+                "applied_content_hash": str(row["applied_content_hash"]),
+                "updated_ts": int(row["updated_ts"]),
+                "aggregate": json.loads(str(row["aggregate_json"])),
+            }
+
+    def list_slot_aggregates(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT slot_id, latest_revision, latest_receipt_id,
+                       applied_content_hash, aggregate_json, updated_ts
+                FROM slot_aggregates ORDER BY slot_id ASC;
+                """
+            ).fetchall()
+            return [
+                {
+                    "slot_id": str(r["slot_id"]),
+                    "latest_revision": int(r["latest_revision"]),
+                    "latest_receipt_id": str(r["latest_receipt_id"]),
+                    "applied_content_hash": str(r["applied_content_hash"]),
+                    "updated_ts": int(r["updated_ts"]),
+                    "aggregate": json.loads(str(r["aggregate_json"])),
                 }
                 for r in rows
             ]

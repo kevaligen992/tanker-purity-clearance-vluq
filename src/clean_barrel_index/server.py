@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 from typing import Any
+import urllib.parse
 
 from clean_barrel_index.drum_purity_scorer.contracts import TankerFeatureRow
 from clean_barrel_index.pipeline import CleanBarrelPipeline
@@ -21,7 +22,11 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/api/segments/status", "description": "Inverted segment index and cache stats"},
     {"method": "GET", "path": "/api/epoch/current", "description": "Active epoch generation and config_hash"},
     {"method": "GET", "path": "/api/ledger/entries", "description": "SHA-256 hash-chained ledger entries"},
-    {"method": "POST", "path": "/api/tankers/deltas", "description": "Ingest incremental tanker slot deltas"},
+    {"method": "POST", "path": "/api/tankers/deltas", "description": "Ingest incremental tanker slot deltas with cleanliness grading receipts"},
+    {"method": "GET", "path": "/api/tankers/receipts", "description": "Query inbound cleanliness grading receipts (optional slot_id/tanker_id)"},
+    {"method": "GET", "path": "/api/tankers/receipts/<slot_id>", "description": "Fetch original and partial-recheck receipts for one slot"},
+    {"method": "POST", "path": "/api/tankers/receipts/query", "description": "Batch query current cleanliness grading for slot ids"},
+    {"method": "POST", "path": "/api/tankers/rechecks", "description": "Ingest an original or partial re-inspection report and return its receipt"},
     {"method": "POST", "path": "/api/leach/revoke", "description": "Evaluate ICP-MS alerts and issue tombstones"},
     {"method": "POST", "path": "/api/leach/restore", "description": "Restore tombstone snapshot by epoch_id"},
     {"method": "POST", "path": "/api/berths/search", "description": "Multi-signal RRF fill berth retrieval"},
@@ -65,7 +70,9 @@ class CleanBarrelRequestHandler(BaseHTTPRequestHandler):
         return parsed
 
     def do_GET(self) -> None:
-        path = self.path.split("?", 1)[0]
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        query = urllib.parse.parse_qs(parsed_url.query)
         if path == "/healthz":
             epoch = self.pipeline.vault.current_epoch()
             self._write_json(
@@ -111,6 +118,36 @@ class CleanBarrelRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/tankers/receipts":
+            slot_id = (query.get("slot_id") or [None])[0]
+            tanker_id = (query.get("tanker_id") or [None])[0]
+            if slot_id:
+                view = self.pipeline.query_slot_receipt(str(slot_id).strip())
+                if view is None:
+                    self._write_json(
+                        HTTPStatus.OK,
+                        {"found": False, "slot_id": slot_id, "receipts": []},
+                    )
+                else:
+                    self._write_json(HTTPStatus.OK, view)
+                return
+            listing = self.pipeline.list_slot_receipts(tanker_id=tanker_id)
+            self._write_json(HTTPStatus.OK, listing)
+            return
+
+        if path.startswith("/api/tankers/receipts/"):
+            slot_id = urllib.parse.unquote(path[len("/api/tankers/receipts/") :]).strip("/")
+            if slot_id and slot_id != "query":
+                view = self.pipeline.query_slot_receipt(slot_id)
+                if view is None:
+                    self._write_json(
+                        HTTPStatus.OK,
+                        {"found": False, "slot_id": slot_id, "receipts": []},
+                    )
+                else:
+                    self._write_json(HTTPStatus.OK, view)
+                return
+
         self._write_json(HTTPStatus.NOT_FOUND, {"error": "ROUTE_NOT_FOUND", "path": path})
 
     def do_POST(self) -> None:
@@ -128,6 +165,32 @@ class CleanBarrelRequestHandler(BaseHTTPRequestHandler):
                     raise ValueError("'records' must be a non-empty list")
                 pub_epoch = body.get("publish_epoch_id")
                 res = self.pipeline.ingest_deltas(records, publish_epoch_id=pub_epoch)
+                self._write_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/tankers/rechecks":
+                records = body.get("records")
+                if isinstance(records, list) and records:
+                    payload_records = records
+                elif isinstance(body.get("record"), dict):
+                    payload_records = [body["record"]]
+                elif body.get("slot_id"):
+                    payload_records = [body]
+                else:
+                    raise ValueError("'record' or non-empty 'records' is required")
+                res = self.pipeline.ingest_deltas(payload_records)
+                self._write_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/tankers/receipts/query":
+                slot_ids = body.get("slot_ids")
+                if slot_ids is None and body.get("slot_id"):
+                    slot_ids = [body["slot_id"]]
+                if isinstance(slot_ids, str):
+                    slot_ids = [slot_ids]
+                if not isinstance(slot_ids, list) or not slot_ids:
+                    raise ValueError("'slot_ids' must be a non-empty list")
+                res = self.pipeline.query_slot_receipts_batch([str(s) for s in slot_ids])
                 self._write_json(HTTPStatus.OK, res)
                 return
 

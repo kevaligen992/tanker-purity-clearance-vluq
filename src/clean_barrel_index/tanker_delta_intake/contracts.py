@@ -11,6 +11,11 @@ CANONICAL_GRADE_RANKS: dict[str, int] = {
     "SEMI_G2_10PPB": 1,
 }
 
+#: Sentinel tier for readings that fail every configured cleanliness tier.
+#: It never participates in the canonical tier inverted indexes, so such
+#: slots are effectively withheld from every grade query.
+BELOW_MIN_GRADE_TIER = "SEMI_BELOW_G2_NON_COMPLIANT"
+
 CANONICAL_CHEM_SERVICES: tuple[str, ...] = (
     "UPW",
     "EL_HF",
@@ -59,11 +64,25 @@ class SlotDeltaRecord:
     telemetry_tags: tuple[str, ...] = ()
     delta_seq: int = 1
     op_kind: str = "UPSERT"
+    #: "FULL" for a complete original/full inspection report,
+    #: "PARTIAL_RECHECK" for a re-inspection correcting a single criterion.
+    report_kind: str = "FULL"
+    #: Optional structured corrections for partial re-inspections.
+    corrections: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any]) -> SlotDeltaRecord:
         tags_raw = raw.get("telemetry_tags") or ()
         tags = tuple(str(item).strip() for item in tags_raw if str(item).strip())
+        report_kind = str(
+            raw.get("report_kind")
+            or raw.get("inspection_kind")
+            or raw.get("report_type")
+            or "FULL"
+        ).strip().upper().replace("-", "_") or "FULL"
+        corrections = raw.get("corrections")
+        if not isinstance(corrections, dict):
+            corrections = {}
         return cls(
             slot_id=str(raw.get("slot_id", "")).strip(),
             tanker_id=str(raw.get("tanker_id", "")).strip(),
@@ -84,8 +103,10 @@ class SlotDeltaRecord:
             capacity_liters=int(raw.get("capacity_liters", 200)),
             cycle_count=int(raw.get("cycle_count", 0)),
             telemetry_tags=tags,
-            delta_seq=int(raw.get("delta_seq", 1)),
+            delta_seq=int(raw.get("delta_seq", raw.get("revision", raw.get("report_revision", 1)))),
             op_kind=str(raw.get("op_kind", "UPSERT")).strip().upper() or "UPSERT",
+            report_kind=report_kind,
+            corrections=dict(corrections),
         )
 
 
@@ -111,6 +132,17 @@ class NormalizedTankerSlot:
     telemetry_tags: tuple[str, ...]
     delta_seq: int
     op_kind: str = "UPSERT"
+    #: Exact Decimal-normalized ppt readings as canonical strings. These are
+    #: the authoritative values for limit comparison so float rounding can
+    #: never turn a just-over-limit reading into a compliant one.
+    single_ion_ppt_exact: str = ""
+    total_ions_ppt_exact: str = ""
+    report_kind: str = "FULL"
+    #: The grade declared by the intake record (canonical). ``purity_tier``
+    #: on a staged posting is later replaced by the assessed grade.
+    declared_tier: str = ""
+    #: Grading decision attached after cleanliness assessment.
+    grade_decision: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -134,7 +166,43 @@ class NormalizedTankerSlot:
             "telemetry_tags": list(self.telemetry_tags),
             "delta_seq": self.delta_seq,
             "op_kind": self.op_kind,
+            "single_ion_ppt_exact": self.single_ion_ppt_exact,
+            "total_ions_ppt_exact": self.total_ions_ppt_exact,
+            "report_kind": self.report_kind,
+            "declared_tier": self.declared_tier,
+            "grade_decision": self.grade_decision,
         }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> NormalizedTankerSlot:
+        tags = raw.get("telemetry_tags") or ()
+        return cls(
+            slot_id=str(raw["slot_id"]),
+            tanker_id=str(raw.get("tanker_id", "")),
+            container_type=str(raw.get("container_type", "")),
+            chemical_service=str(raw.get("chemical_service", "")),
+            purity_tier=str(raw.get("purity_tier", "")),
+            purity_rank=int(raw.get("purity_rank", 0)),
+            diss_valve=str(raw.get("diss_valve", "")),
+            berth_hub=str(raw.get("berth_hub", "UNASSIGNED_HUB")),
+            start_ts=int(raw["start_ts"]),
+            end_ts=int(raw["end_ts"]),
+            single_ion_ppt=float(raw.get("single_ion_ppt", 0.0)),
+            total_ions_ppt=float(raw.get("total_ions_ppt", 0.0)),
+            n2_blanket_kpa=float(raw.get("n2_blanket_kpa", 0.0)),
+            dew_point_c=float(raw.get("dew_point_c", -60.0)),
+            particle_005um=int(raw.get("particle_005um", 0)),
+            capacity_liters=int(raw.get("capacity_liters", 200)),
+            cycle_count=int(raw.get("cycle_count", 0)),
+            telemetry_tags=tuple(str(t) for t in tags),
+            delta_seq=int(raw.get("delta_seq", 1)),
+            op_kind=str(raw.get("op_kind", "UPSERT")),
+            single_ion_ppt_exact=str(raw.get("single_ion_ppt_exact", "")),
+            total_ions_ppt_exact=str(raw.get("total_ions_ppt_exact", "")),
+            report_kind=str(raw.get("report_kind", "FULL")),
+            declared_tier=str(raw.get("declared_tier", "")),
+            grade_decision=str(raw.get("grade_decision", "")),
+        )
 
 
 @dataclass(frozen=True, slots=True)

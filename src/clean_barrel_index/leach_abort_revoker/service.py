@@ -40,6 +40,26 @@ class LeachAbortRevokerService:
             initial_epoch: RevokerSnapshot(epoch_id=initial_epoch, tombstones_by_tanker={}, total_count=0)
         }
 
+    def update_tier_thresholds(self, tier_thresholds: dict[str, dict[str, Any]] | None) -> bool:
+        """Replace effective grading thresholds after an epoch switch/rollback.
+
+        Returns True when the threshold set was replaced. Missing/empty input
+        leaves the current thresholds untouched.
+        """
+        if not isinstance(tier_thresholds, dict) or not tier_thresholds:
+            return False
+        with self._lock:
+            self._thresholds = {
+                str(tier): {str(field): float(value) for field, value in limits.items()}
+                for tier, limits in tier_thresholds.items()
+                if isinstance(limits, dict)
+            }
+        return bool(self._thresholds)
+
+    def current_tier_limits(self) -> dict[str, dict[str, float]]:
+        with self._lock:
+            return {tier: dict(limits) for tier, limits in self._thresholds.items()}
+
     def evaluate_alert(
         self,
         alert: LeachExceedanceAlert,

@@ -1,5 +1,5 @@
 {
-  "policy_version": "2026.12.06-r1",
+  "policy_version": "2026.12.08-r2-receipt-grading",
   "strict_tier_default": false,
   "rrf_k": 60,
   "channel_weights": {
@@ -56,11 +56,12 @@
   ],
   "stage_dag": {
     "tanker_delta_intake": [],
-    "ppt_grade_slot_idx": ["tanker_delta_intake"],
+    "tanker_slot_receipt": ["tanker_delta_intake"],
+    "ppt_grade_slot_idx": ["tanker_delta_intake", "tanker_slot_receipt"],
     "leach_abort_revoker": ["tanker_delta_intake"],
-    "fill_berth_search": ["ppt_grade_slot_idx", "leach_abort_revoker"],
+    "fill_berth_search": ["ppt_grade_slot_idx", "leach_abort_revoker", "tanker_slot_receipt"],
     "drum_purity_scorer": ["fill_berth_search"],
-    "tanker_epoch_vault": ["ppt_grade_slot_idx", "fill_berth_search", "ultrapure_index_ledger"],
+    "tanker_epoch_vault": ["ppt_grade_slot_idx", "fill_berth_search", "ultrapure_index_ledger", "tanker_slot_receipt"],
     "ultrapure_index_ledger": ["tanker_delta_intake", "leach_abort_revoker"],
     "tanker_quality_eval": ["fill_berth_search", "drum_purity_scorer"]
   }
